@@ -2,16 +2,14 @@
 # version 3.2.2 - By dualB
 
 import sys, xbmcgui, xbmcplugin, xbmcaddon, re, simplejson, xbmc
-from . import log, parse, content, cache
+from . import log, catalog, cache
 
 if sys.version_info.major >= 3:
     # Python 3 stuff
     from urllib.parse import quote_plus, unquote, quote
-    from urllib.request import Request, urlopen
 else:
     # Python 2 stuff
     from urllib import quote_plus, unquote, quote
-    from urllib2 import Request, urlopen
 
 ADDON = xbmcaddon.Addon()
 ADDON_IMAGES_BASEPATH = ADDON.getAddonInfo('path')+'/resources/media/images/'
@@ -20,23 +18,27 @@ ADDON_FANART = ADDON.getAddonInfo('path')+'/resources/fanart.jpg'
 __handle__ = int(sys.argv[1])
 
 def peupler(filtres):
-    if filtres['content']['mediaBundleId']>0:
-        ajouterItemAuMenu(parse.ListeVideosGroupees(filtres))
+    content_filters = filtres['content']
+    if content_filters.get('seasonNumber') is not None:
+        items = catalog.get_season_episodes(
+            content_filters['productSlug'],
+            content_filters['seasonNumber'],
+            filtres,
+        )
+        ajouterItemAuMenu(items)
+    elif content_filters.get('productSlug'):
+        ajouterItemAuMenu(catalog.get_collection_seasons(
+            content_filters['productSlug'],
+            filtres,
+        ))
+    elif content_filters.get('productSetSlug'):
+        ajouterItemAuMenu(catalog.get_product_set_items(
+            content_filters['productSetSlug'],
+            filtres,
+        ))
     else:
-        if filtres['content']['genreId'] == "":
-            filtres['content']['genreId'] = 0
-
-        genreId = int(filtres['content']['genreId'])
-        if genreId==-2:
-            ajouterItemAuMenu(content.dictOfPopulaires(filtres))
-        elif genreId>=-23 and genreId<=-21:
-            ajouterItemAuMenu(content.get_liste_populaire(filtres))
-        elif genreId!=0:
-            ajouterItemAuMenu(content.get_liste_emissions(filtres))
-        else:
-            ajouterLive()
-            ajouterItemAuMenu(content.dictOfMainDirs(filtres))
-            ajouterItemAuMenu(content.dictOfGenres(filtres))
+        ajouterLive()
+        ajouterItemAuMenu(catalog.dictOfMainDirs(filtres))
            
 def ajouterLive():
     text = 'Télé-Québec - EN DIRECT'
@@ -114,16 +116,16 @@ def ajouterVideo(show):
     name = show['nom']
     the_url = show['url']
     iconimage = show['image']
-    finDisponibilite = show['endDateTxt']
+    finDisponibilite = show.get('endDateTxt', '')
 
     resume = remove_any_html_tags(show['resume'] +'[CR][CR]' + finDisponibilite)
-    duree = show['duree']
+    duree = show.get('duree', 0)
     fanart = show['fanart']
-    sourceId = show['sourceId']
-    annee = show['startDate'][:4]
-    premiere = show['startDate']
-    episode = show['episodeNo']
-    saison = show['seasonNo']
+    sourceId = show.get('sourceId', '')
+    premiere = show.get('startDate', '')
+    annee = premiere[:4]
+    episode = show.get('episodeNo', 0)
+    saison = show.get('seasonNo', 0)
 
     is_it_ok = True
     entry_url = sys.argv[0]+"?url="+quote_plus(the_url)+"&sourceId="+(sourceId)
@@ -134,8 +136,11 @@ def ajouterVideo(show):
     else:
         resume = name.lstrip()
 
-    liz = xbmcgui.ListItem(\
-        remove_any_html_tags(name), iconImage=ADDON_IMAGES_BASEPATH+"default-video.png", thumbnailImage=iconimage)
+    liz = xbmcgui.ListItem(remove_any_html_tags(name))
+    liz.setArt({
+        'icon': ADDON_IMAGES_BASEPATH + 'default-video.png',
+        'thumb': iconimage,
+    })
     liz.setInfo(\
         type="Video",\
         infoLabels={\
@@ -152,7 +157,7 @@ def ajouterVideo(show):
     liz.setProperty('IsPlayable', 'true')
     
     #Assumé que tous les liens sont pour Brightcove
-    liz.setProperty('inputstreamaddon', 'inputstream.adaptive')
+    liz.setProperty('inputstream', 'inputstream.adaptive')
     liz.setProperty('inputstream.adaptive.manifest_type', 'mpd')
     liz.setMimeType('application/dash+xml')
     liz.setContentLookup(False)
@@ -174,73 +179,86 @@ def jouer_live():
 def liveStreamURL():
     config = getBrightcoveConfig()
     header = {'key':'Accept','value':'application/json;pk=%s'% config['key'] }
-    a= cache.get_cached_content('https://bcovlive-a.akamaihd.net/575d86160eb143458d51f7ab187a4e68/us-east-1/6101674910001/playlist.m3u8',True,[header])
-    return 'https://bcovlive-a.akamaihd.net/575d86160eb143458d51f7ab187a4e68/us-east-1/6101674910001/' + obtenirMeilleurStream(a,'profile')
+    playlist = cache.get_cached_content('https://bcovlive-a.akamaihd.net/575d86160eb143458d51f7ab187a4e68/us-east-1/6101674910001/playlist.m3u8',True,[header])
+    if not playlist:
+        return None
+    stream = obtenirMeilleurStream(playlist,'profile')
+    if not stream:
+        return None
+    return 'https://bcovlive-a.akamaihd.net/575d86160eb143458d51f7ab187a4e68/us-east-1/6101674910001/' + stream
    
 def jouer_video(url,media_uid):
 
     if "live" in url:
         jouer_live()
     else:
-        """ function docstring """
-        ref = re.split('/',url)
-        refID = ref[len(ref)-1]
+        path_parts = url.strip('/').split('/')
+        root_product_slug = path_parts[0]
+        season_number = None
+        episode_number = None
+        if (len(path_parts) == 3 and path_parts[1].isdigit() and
+                path_parts[2].isdigit()):
+            season_number = int(path_parts[1])
+            episode_number = int(path_parts[2])
 
-      
-        video_json = simplejson.loads(cache.get_cached_content('https://mnmedias.api.telequebec.tv/api/v4/player/%s' % refID))
-        thumbnail_url = content.getImage(video_json['imageUrlTemplate'], '320', '180')
-        
-        uri = getURI(video_json,refID)
+        player_info = catalog.get_video_player_info(
+            root_product_slug,
+            season_number,
+            episode_number,
+        )
+        if not player_info:
+            xbmc.executebuiltin("Notification(Aucun lien disponible,Contenu introuvable,5000)")
+            return
+        media_id = player_info.get('mediaId') or media_uid
+        player_id = player_info.get('playerId')
+        if not media_id or str(media_id) == '-1' or not player_id:
+            xbmc.executebuiltin("Notification(Aucun lien disponible,Incapable d'obtenir le lien du vidéo,5000)")
+            return
+
+        uri = m3u8BC(media_id, player_id, player_info.get('adConfigId'))
         if uri:
-            item = xbmcgui.ListItem(\
-                video_json['title'],\
-                iconImage=thumbnail_url,\
-                thumbnailImage=thumbnail_url, path=uri)
-            play_item = xbmcgui.ListItem(path=uri)
+            item = xbmcgui.ListItem(player_info['title'], path=uri)
+            item.setArt({'icon': player_info['image'], 'thumb': player_info['image']})
+            item.setProperty('inputstream', 'inputstream.adaptive')
+            item.setProperty('inputstream.adaptive.manifest_type', 'mpd')
+            item.setMimeType('application/dash+xml')
+            item.setContentLookup(False)
             xbmcplugin.setResolvedUrl(__handle__,True, item)
         else:
             xbmc.executebuiltin('Notification(Aucun lien disponible,Incapable d\'obtenir le lien du vidéo,5000)')
 
-def getURI(video_json,refID):
-    streams = video_json['streamInfos']
-    #Priorité au lien Brightcove
-    #Retiré la lecture des liens Limelight
-    for stream in streams:
-        if stream['source']=='Brightcove':
-            return m3u8BC(stream['sourceId'])       
-    
-def m3u8BC(sourceId):
-    config = getBrightcoveConfig()
-    log.log('KEY : %s' % config['key'])
-    log.log('Ad_Config_ID : %s' %config['ad'])
+def m3u8BC(sourceId, player_id, ad_config_id=None):
+    config = getBrightcoveConfig(player_id)
     header = {'key':'Accept','value':'application/json;pk=%s'% config['key'] }
-    a= simplejson.loads(cache.get_cached_content('https://edge.api.brightcove.com/playback/v1/accounts/6150020952001/videos/%s?ad_config_id=%s' %(sourceId,config['ad']) ,True,[header]))
+    video_ref = quote('ref:' + str(sourceId), safe='')
+    url = 'https://edge.api.brightcove.com/playback/v1/accounts/6150020952001/videos/' + video_ref
+    if ad_config_id:
+        url += '?ad_config_id=' + quote(str(ad_config_id), safe='')
+    response = cache.get_cached_content(url,True,[header])
+    if not response:
+        return None
+    data = simplejson.loads(response)
     last = None
-    for source in a['sources']:
-        protocol = "dash+xml"
-        https = "https"
-        #protocol = "x-mpegURL"
-        if protocol in source['type']:
-            if https in source['vmap']:
-                last = source['src']
+    for source in data.get('sources', []):
+        source_type = (source.get('type') or '').lower()
+        vmap = source.get('vmap') or ''
+        source_url = source.get('src') or ''
+        if ('dash+xml' in source_type and 'https' in vmap and
+                source_url.startswith('https://')):
+            last = source_url
     return last
 
 
-def getBrightcoveConfig():
-    # hardcoded, in case...
-    answer = {}
-    answer['key'] = 'BCpkADawqM3lBz07fdV6Q__Z8jM6RenArMfaM8YoxyIBexztP2lLBvXw2PlknyXbnK_1MMSmXw7qKqOM9mPI-doKvmqeywTJ3wKVzhdJSQN8JthhhmrUT5zVikMU8OvQEGirR-e7e7iqmZSC'
-    answer['ad'] = 'dcd6de5f-a864-4ef6-b416-dcdc4f4af216'
-    try:
-        data = cache.get_cached_content('https://players.brightcove.net/6150020952001/default_default/config.json',True)
-        jsonData =  simplejson.loads(data)
-        answer['key']  =jsonData['video_cloud']['policy_key']
-        answer['ad'] = jsonData['ad_config_id']
-
-    except Exception:
-        log.log('ERREUR, impossible de récupérer dynamiquement la configuration de Brightcove.')
- 
-    return answer
+def getBrightcoveConfig(player_id='default'):
+    config_url = 'https://players.brightcove.net/6150020952001/%s_default/config.json' % player_id
+    response = cache.get_cached_content(config_url, True)
+    if not response:
+        raise RuntimeError('Unable to load the Brightcove player configuration')
+    player_config = simplejson.loads(response)
+    policy_key = player_config.get('video_cloud', {}).get('policy_key')
+    if not policy_key:
+        raise RuntimeError('Brightcove player configuration has no policy key')
+    return {'key': policy_key}
 
 
 

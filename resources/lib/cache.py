@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 # version 3.2.2 - By dualB
 
-import xbmcaddon, os, xbmc, time, sys
+import xbmcaddon, os, xbmcvfs, time, sys
 from . import log, html
 
 ADDON = xbmcaddon.Addon()
 
-ADDON_CACHE_BASEDIR = os.path.join(xbmc.translatePath(ADDON.getAddonInfo('path')), ".cache")
+ADDON_CACHE_BASEDIR = os.path.join(xbmcvfs.translatePath(ADDON.getAddonInfo('path')), ".cache")
 ADDON_CACHE_TTL = float(ADDON.getSetting('CacheTTL').replace("0", ".5").replace("73", "0"))
 
 if not os.path.exists(ADDON_CACHE_BASEDIR):
@@ -31,16 +31,21 @@ def get_cached_content(path,verified=True,headers=[]):
         filename = get_cached_filename(path)
         if os.path.exists(filename) and not is_cached_content_expired(os.path.getmtime(filename)):
             log.log('Lecture en CACHE du contenu suivant :' + path)
-            content = open(filename).read()
+            with open(filename, 'rb') as cache_file:
+                content = cache_file.read()
+            if sys.version_info.major >= 3:
+                content = content.decode('utf-8')
         else:
             log.log('Lecture en LIGNE du contenu suivant :' + path)
             content = html.get_url_txt(path,verified,headers)
+            if sys.version_info.major >= 3 and isinstance(content, bytes):
+                content = content.decode('utf-8')
             if len(content)>0:
                 try:
-                    if sys.version >= "3":
-                        file(filename, "w").write(content) # cache the requested web content
-                    else:
-                        open(filename, "w").write(content) # cache the requested web content
+                    cache_content = content.encode('utf-8') \
+                        if sys.version_info.major >= 3 else content
+                    with open(filename, 'wb') as cache_file:
+                        cache_file.write(cache_content)
                 except Exception:
                     log.log('Impossible d ecrire le contenu pour le conserver en cache')
 
@@ -51,5 +56,8 @@ def get_cached_content(path,verified=True,headers=[]):
 
 def get_cached_filename(path):
     """ function docstring """
-    filename = "%s" % _hash(repr(path)).hexdigest()
+    cache_key = repr(path)
+    if sys.version_info.major >= 3:
+        cache_key = cache_key.encode('utf-8')
+    filename = "%s" % _hash(cache_key).hexdigest()
     return os.path.join(ADDON_CACHE_BASEDIR, filename)
