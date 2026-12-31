@@ -24,10 +24,17 @@ def is_cached_content_expired(last_update):
     return expired
 
 
-def get_cached_content(path,verified=True,headers=[]):
+def get_cached_content(path,verified=True,headers=[],use_cache=True):
     """ function docstring """
     content = None
     try:
+        if not use_cache:
+            log.log('Lecture en ligne sans cache du contenu suivant :' + path)
+            content = html.get_url_txt(path,verified,headers)
+            if sys.version_info.major >= 3 and isinstance(content, bytes):
+                content = content.decode('utf-8')
+            return content
+
         filename = get_cached_filename(path)
         if os.path.exists(filename) and not is_cached_content_expired(os.path.getmtime(filename)):
             log.log('Lecture en CACHE du contenu suivant :' + path)

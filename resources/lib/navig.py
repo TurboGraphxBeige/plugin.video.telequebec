@@ -7,9 +7,11 @@ from . import log, catalog, cache
 if sys.version_info.major >= 3:
     # Python 3 stuff
     from urllib.parse import quote_plus, unquote, quote
+    from urllib.request import Request, urlopen
 else:
     # Python 2 stuff
     from urllib import quote_plus, unquote, quote
+    from urllib2 import Request, urlopen
 
 ADDON = xbmcaddon.Addon()
 ADDON_IMAGES_BASEPATH = ADDON.getAddonInfo('path')+'/resources/media/images/'
@@ -51,9 +53,29 @@ def ajouterLive():
     liz.setArt({ 'thumb' : ADDON.getAddonInfo('path')+'/resources/icon.png' } )
     liz.setInfo(  type="Video",infoLabels={"Title":'[I][COLOR cyan]'+text+'[/COLOR][/I]', "plot":'Télé-Québec en direct.'  })
     setFanart(liz,ADDON_FANART)
+    entry_url = sys.argv[0] + "?url=live&mode=1"
+    xbmcplugin.addDirectoryItem(
+        handle=__handle__, url=entry_url, listitem=liz, isFolder=True)
+
+
+def peuplerLive():
+    ajouterCanalLive('telequebec', 'Télé-Québec')
+    ajouterCanalLive('jeunesse', 'Télé-Québec jeunesse')
+
+
+def ajouterCanalLive(channel_slug, title):
+    liz = xbmcgui.ListItem(title)
+    liz.setArt({'thumb': ADDON.getAddonInfo('path') + '/resources/icon.png'})
+    liz.setInfo(type="Video", infoLabels={
+        "Title": title,
+        "Plot": title + ' en direct.',
+    })
+    setFanart(liz, ADDON_FANART)
     liz.setProperty('IsPlayable', 'true')
-    entry_url = sys.argv[0]+"?url=live&sourceId=live"
-    is_it_ok = xbmcplugin.addDirectoryItem(handle=__handle__, url=entry_url, listitem=liz, isFolder=False)
+    entry_url = sys.argv[0] + '?url=' + quote_plus('live/' + channel_slug) + \
+        '&sourceId=live'
+    xbmcplugin.addDirectoryItem(
+        handle=__handle__, url=entry_url, listitem=liz, isFolder=False)
 
 
 def ajouterItemAuMenu(items):
@@ -173,29 +195,54 @@ def ajouterVideo(show):
 RE_HTML_TAGS = re.compile(r'<[^>]+>')
 RE_AFTER_CR = re.compile(r'\n.*')
 
-def jouer_live():
-    uri = liveStreamURL()
-    if uri:
-        item = xbmcgui.ListItem('Télé-Québec - EN DIRECT', path=uri)
-        xbmcplugin.setResolvedUrl(__handle__,True, item)
-    else:
-        xbmc.executebuiltin("Notification(Aucun lien disponible,Incapable d'obtenir le lien du vidéo,5000)")
+def jouer_live(channel_slug='telequebec'):
+    player_info = catalog.get_live_player_info(channel_slug)
+    uri, license_url = liveStreamURL(player_info)
+    title = 'Télé-Québec jeunesse' if channel_slug == 'jeunesse' \
+        else 'Télé-Québec'
+    item = xbmcgui.ListItem(title, path=uri)
+    item.setProperty('inputstream', 'inputstream.adaptive')
+    item.setProperty('inputstream.adaptive.manifest_type', 'mpd')
+    item.setProperty('inputstream.adaptive.license_type',
+                     'com.widevine.alpha')
+    item.setProperty('inputstream.adaptive.license_key',
+                     license_url +
+                     '|Content-Type=application/octet-stream|R{SSM}|R')
+    item.setMimeType('application/dash+xml')
+    item.setContentLookup(False)
+    xbmcplugin.setResolvedUrl(__handle__, True, item)
 
-def liveStreamURL():
-    config = getBrightcoveConfig()
-    header = {'key':'Accept','value':'application/json;pk=%s'% config['key'] }
-    playlist = cache.get_cached_content('https://bcovlive-a.akamaihd.net/575d86160eb143458d51f7ab187a4e68/us-east-1/6101674910001/playlist.m3u8',True,[header])
-    if not playlist:
-        return None
-    stream = obtenirMeilleurStream(playlist,'profile')
-    if not stream:
-        return None
-    return 'https://bcovlive-a.akamaihd.net/575d86160eb143458d51f7ab187a4e68/us-east-1/6101674910001/' + stream
+
+def liveStreamURL(player_info):
+    config = getBrightcoveConfig(player_info['playerId'])
+    video_url = 'https://edge.api.brightcove.com/playback/v1/accounts/' + \
+        player_info['accountId'] + '/videos/' + \
+        quote(player_info['mediaId'], safe='')
+    request = Request(video_url)
+    request.add_header('Accept', 'application/json;pk=' + config['key'])
+    response = urlopen(request, timeout=20)
+    try:
+        data = simplejson.loads(response.read().decode('utf-8'))
+    finally:
+        response.close()
+
+    for source in data.get('sources', []):
+        key_system = (source.get('key_systems') or {}).get(
+            'com.widevine.alpha') or {}
+        source_url = source.get('src') or ''
+        license_url = key_system.get('license_url') or ''
+        if (source.get('type') == 'application/dash+xml' and
+                source_url.startswith('https://') and
+                license_url.startswith('https://')):
+            return source_url, license_url
+    raise RuntimeError('No Widevine DASH source found for Télé-Québec live')
    
 def jouer_video(url,media_uid):
 
     if "live" in url:
-        jouer_live()
+        channel_slug = url.split('/', 1)[1] if url.startswith('live/') \
+            else 'telequebec'
+        jouer_live(channel_slug)
     else:
         path_parts = url.strip('/').split('/')
         root_product_slug = path_parts[0]

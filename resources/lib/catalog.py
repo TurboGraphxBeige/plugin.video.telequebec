@@ -295,6 +295,46 @@ def _decode_router_state(encoded_state):
     return resolve_index(0)
 
 
+def get_live_player_info(channel_slug):
+    if channel_slug not in ('telequebec', 'jeunesse'):
+        raise ValueError('Unknown Télé-Québec live channel: ' + channel_slug)
+
+    page = cache.get_cached_content(
+        SITE_URL + '/regarder/en-direct/' + channel_slug, use_cache=False)
+    if not page:
+        raise RuntimeError('Unable to load Télé-Québec live player: ' +
+                           channel_slug)
+
+    marker = 'window.__reactRouterContext.streamController.enqueue('
+    marker_position = page.find(marker)
+    if marker_position < 0:
+        raise RuntimeError('Unable to read Télé-Québec live player data: ' +
+                           channel_slug)
+
+    encoded_state, _ = simplejson.JSONDecoder().raw_decode(
+        page, marker_position + len(marker))
+    state = _decode_router_state(simplejson.loads(encoded_state))
+    for route_data in state.get('loaderData', {}).values():
+        if not isinstance(route_data, dict):
+            continue
+        for block in route_data.get('blocks', []):
+            if block.get('blockType') != 'LIVE_PLAYER':
+                continue
+            config = block.get('block') or {}
+            account_id = config.get('brightcoveAccountId')
+            player_id = config.get('brightcovePlayerId')
+            media_id = config.get('brightcoveMediaId')
+            if account_id and player_id and media_id:
+                return {
+                    'accountId': str(account_id),
+                    'playerId': str(player_id),
+                    'mediaId': str(media_id),
+                }
+
+    raise RuntimeError('Télé-Québec live player data is incomplete: ' +
+                       channel_slug)
+
+
 def get_product_set_items(slug, filtres):
     items = []
     page = 1

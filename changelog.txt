@@ -1,4 +1,8 @@
-﻿[B]4.0.0| anisite | 2021-02-28[/B] 
+﻿[B]4.1.0| anisite | 2026-12-30[/B]
+- Ajout des chaînes Télé-Québec et Télé-Québec jeunesse en direct
+- Lecture des flux protégés via InputStream Adaptive et Widevine
+
+[B]4.0.0| anisite | 2021-02-28[/B]
 - Support Kodi 19 (Python 3)
 - Support nouveau site Télé-Québec
 

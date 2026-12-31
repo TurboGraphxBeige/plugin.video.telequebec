@@ -83,6 +83,10 @@ if SOURCE_ID !='':
 
 elif MODE == 99:
     ADDON.openSettings()
+
+elif MODE == 1 and URL == 'live':
+    navig.peuplerLive()
+    set_content('Videos')
     
 else:
     navig.peupler(filtres)
