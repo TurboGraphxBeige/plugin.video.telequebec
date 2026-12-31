@@ -26,6 +26,11 @@ def peupler(filtres):
             filtres,
         )
         ajouterItemAuMenu(items)
+    elif content_filters.get('browseCategorySlug'):
+        ajouterItemAuMenu(catalog.get_category_filter_directories(
+            content_filters['browseCategorySlug'],
+            filtres,
+        ))
     elif content_filters.get('productSlug'):
         ajouterItemAuMenu(catalog.get_collection_seasons(
             content_filters['productSlug'],
@@ -37,8 +42,8 @@ def peupler(filtres):
             filtres,
         ))
     else:
-        ajouterLive()
         ajouterItemAuMenu(catalog.dictOfMainDirs(filtres))
+        ajouterLive()
            
 def ajouterLive():
     text = 'Télé-Québec - EN DIRECT'

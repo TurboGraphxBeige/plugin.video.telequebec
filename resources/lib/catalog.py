@@ -4,13 +4,19 @@ import copy
 import sys
 import simplejson
 import xbmcaddon
+from . import cache
 
 if sys.version_info.major >= 3:
+    from html.parser import HTMLParser
     from urllib.request import Request, urlopen
+    from urllib.parse import urlsplit
 else:
+    from HTMLParser import HTMLParser
     from urllib2 import Request, urlopen
+    from urlparse import urlsplit
 
 GRAPHQL_URL = 'https://api.pc-cms.tele.quebec/graphql'
+SITE_URL = 'https://telequebec.tv'
 PAGE_SIZE = 100
 EPISODE_BATCH_SIZE = 40
 
@@ -18,7 +24,9 @@ PRODUCT_FIELDS = '''
   id
   title
   slug
+  externalKey
   productType
+  availabilityStatus
   duration
   shortSummary
   originalAiringDate
@@ -95,6 +103,7 @@ query VideoPlayerInfo($slug: String!, $season: Int, $episode: Int) {
             image(type: LANDSCAPE_WITHOUT_LOGO_IMAGE, size: { width: 320 }) {
               url
             }
+            externalKey
             videoElement {
               __typename
               ... on Video {
@@ -132,36 +141,158 @@ def _graphql(query, variables):
 
 
 def dictOfMainDirs(filtres):
-    product_sets = [
-        ('A à Z', 'tous-les-contenus', 'Tous les contenus disponibles.'),
-        ('Séries populaires', 'series-populaires', 'Les séries les plus populaires.'),
-        ('Films populaires', 'films-populaires', 'Les films les plus populaires.'),
-        ('Documentaires populaires', 'documentaires-populaires',
-         'Les documentaires les plus populaires.'),
-        ('Séries', 'series-fiction-grand-public', 'Les séries de fiction.'),
-        ('Films', 'films-fiction-grand-public', 'Les films de fiction.'),
-        ('Documentaires', 'tous-documentaires', 'Tous les documentaires.'),
-        ('Jeunesse', 'emissions-jeunesse', 'Les émissions jeunesse.'),
-    ]
+    categories = _get_browse_categories()
     addon = xbmcaddon.Addon()
     image = addon.getAddonInfo('path') + '/icon.png'
     fanart = addon.getAddonInfo('path') + '/fanart.jpg'
     items = []
-
-    for title, slug, summary in product_sets:
+    for category in categories:
         item_filters = copy.deepcopy(filtres)
-        item_filters['content']['productSetSlug'] = slug
+        item_filters['content']['browseCategorySlug'] = category['slug']
+        items.append({
+            'isDir': True,
+            'nom': category['title'],
+            'url': category['slug'],
+            'image': image,
+            'fanart': fanart,
+            'resume': 'Parcourir les filtres de la catégorie ' + category['title'],
+            'filtres': item_filters,
+        })
+    return items
+
+
+def get_category_filter_directories(slug, filtres):
+    page_url = SITE_URL + '/section/' + slug
+    page = cache.get_cached_content(page_url)
+    if not page:
+        raise RuntimeError('Unable to load Télé-Québec category: ' + slug)
+
+    marker = 'window.__reactRouterContext.streamController.enqueue('
+    marker_position = page.find(marker)
+    if marker_position < 0:
+        raise RuntimeError('Unable to read Télé-Québec category data: ' + slug)
+
+    encoded_state, _ = simplejson.JSONDecoder().raw_decode(
+        page, marker_position + len(marker))
+    state = _decode_router_state(simplejson.loads(encoded_state))
+    layout = state.get('loaderData', {}).get('routes/showcase/layout', {})
+    banner = layout.get('showcaseBannerBlock', {}).get('block', {})
+    product_sets = banner.get('productSets')
+    if product_sets is None:
+        raise RuntimeError('Télé-Québec category has no filter data: ' + slug)
+    if not product_sets:
+        return _get_category_content_items(layout, filtres)
+
+    addon = xbmcaddon.Addon()
+    image = addon.getAddonInfo('path') + '/icon.png'
+    fanart = addon.getAddonInfo('path') + '/fanart.jpg'
+    items = []
+    for product_set in product_sets:
+        product_set_slug = product_set.get('slug')
+        title = product_set.get('title')
+        if not product_set_slug or not title:
+            continue
+        item_filters = copy.deepcopy(filtres)
+        item_filters['content'].pop('browseCategorySlug', None)
+        item_filters['content']['productSetSlug'] = product_set_slug
         items.append({
             'isDir': True,
             'nom': title,
-            'url': slug,
+            'url': product_set_slug,
             'image': image,
             'fanart': fanart,
-            'resume': summary,
+            'resume': '',
             'filtres': item_filters,
         })
-
     return items
+
+
+def _get_category_content_items(layout, filtres):
+    item_filters = copy.deepcopy(filtres)
+    item_filters['content'].pop('browseCategorySlug', None)
+    slugs = []
+    seen_slugs = set()
+    for page_block in layout.get('pageBlocks', []):
+        block = page_block.get('block') or {}
+        product_set = block.get('productSet') or {}
+        slug = product_set.get('slug')
+        if slug and slug not in seen_slugs:
+            seen_slugs.add(slug)
+            slugs.append(slug)
+
+    items = []
+    seen_items = set()
+    for slug in slugs:
+        for item in get_product_set_items(slug, item_filters):
+            key = (item['isDir'], item.get('url') if item['isDir']
+                   else item.get('sourceId'))
+            if key not in seen_items:
+                seen_items.add(key)
+                items.append(item)
+    return items
+
+
+def _get_browse_categories():
+    page = cache.get_cached_content(SITE_URL + '/parcourir')
+    if not page:
+        raise RuntimeError('Unable to load Télé-Québec browse page')
+
+    parser = _BrowseCategoryParser()
+    parser.feed(page)
+    if not parser.categories:
+        raise RuntimeError('Unable to read categories from Télé-Québec browse page')
+    return parser.categories
+
+
+class _BrowseCategoryParser(HTMLParser):
+    def __init__(self):
+        HTMLParser.__init__(self)
+        self.categories = []
+        self.seen_slugs = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag != 'a':
+            return
+        attributes = dict(attrs)
+        path = urlsplit(attributes.get('href', '')).path.strip('/').split('/')
+        if len(path) != 2 or path[0] != 'section' or path[1] in self.seen_slugs:
+            return
+        title = attributes.get('data-tq_item_name') or path[1]
+        self.seen_slugs.add(path[1])
+        self.categories.append({'title': title, 'slug': path[1]})
+
+
+def _decode_router_state(encoded_state):
+    values = encoded_state
+    decoded = {}
+
+    def resolve_reference(value):
+        if type(value) is int:
+            if value < 0:
+                return None
+            return resolve_index(value)
+        return value
+
+    def resolve_index(index):
+        if index in decoded:
+            return decoded[index]
+        value = values[index]
+        if isinstance(value, dict):
+            result = {}
+            decoded[index] = result
+            for key, item in value.items():
+                if key.startswith('_') and key[1:].isdigit():
+                    result[resolve_index(int(key[1:]))] = resolve_reference(item)
+            return result
+        if isinstance(value, list):
+            result = []
+            decoded[index] = result
+            result.extend(resolve_reference(item) for item in value)
+            return result
+        decoded[index] = value
+        return value
+
+    return resolve_index(0)
 
 
 def get_product_set_items(slug, filtres):
@@ -273,19 +404,30 @@ def get_video_player_info(slug, season_number=None, episode_number=None):
         if not config:
             continue
         product = config.get('product') or {}
-        video = product.get('videoElement') or {}
         return {
             'title': product.get('title') or slug,
             'image': (product.get('image') or {}).get('url') or '',
             'playerId': config.get('playerId'),
             'adConfigId': config.get('ssaiConfigId'),
-            'mediaId': video.get('mediaId'),
+            'mediaId': _product_media_id(product),
         }
     return None
 
 
+def _product_media_id(product):
+    video = product.get('videoElement') or {}
+    media_id = video.get('mediaId')
+    if not media_id or str(media_id) == '-1':
+        media_id = product.get('externalKey')
+    return media_id
+
+
 def _product_item(product, filtres):
     product_type = product.get('productType')
+    if (product_type != 'COLLECTION' and
+            product.get('availabilityStatus') == 'NOT_AVAILABLE'):
+        return None
+
     title = product.get('title') or 'Untitled'
     image = (product.get('image') or {}).get('url') or ''
     summary = product.get('shortSummary') or ''
@@ -306,11 +448,11 @@ def _product_item(product, filtres):
             'filtres': item_filters,
         }
 
-    video = product.get('videoElement') or {}
-    media_id = video.get('mediaId')
+    media_id = _product_media_id(product)
     if not media_id or str(media_id) == '-1':
         return None
 
+    video = product.get('videoElement') or {}
     collection = product.get('collection') or {}
     playback_url = slug
     if (product_type == 'EPISODE' and collection.get('slug') and
